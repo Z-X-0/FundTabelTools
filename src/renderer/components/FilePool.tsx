@@ -1,5 +1,4 @@
-// src/renderer/components/FilePool.tsx —— 支持同名文件自动重命名版
-import React, { useRef } from "react";
+import React, { useRef, useEffect } from "react";
 import {
   Card,
   Space,
@@ -7,8 +6,8 @@ import {
   Typography,
   Button,
   Upload,
+  type UploadProps,
   message,
-  Grid,
   Popconfirm,
 } from "antd";
 import {
@@ -17,10 +16,13 @@ import {
   FileExcelOutlined,
   UploadOutlined,
 } from "@ant-design/icons";
+import { debounce } from "../utils/debounce";
 import { parseExcelWithXLSX, ExcelFileData } from "../utils/xlsxParser";
 
-const { useBreakpoint } = Grid;
 const { Text } = Typography;
+
+/** 最大文件数量 */
+const MAX_FILES = 6;
 
 interface FilePoolProps {
   files: ExcelFileData[];
@@ -30,6 +32,29 @@ interface FilePoolProps {
   onClearAll?: () => void;
 }
 
+/** 生成不重复的显示名称：销售数据.xlsx → 销售数据-1.xlsx → 销售数据-2.xlsx */
+const generateUniqueName = (
+  originalName: string,
+  existingNames: Set<string>
+): string => {
+  if (!existingNames.has(originalName)) return originalName;
+
+  const ext = originalName.includes(".")
+    ? originalName.slice(originalName.lastIndexOf("."))
+    : "";
+  const baseName = originalName
+    .replace(/\s*-\d+$/, "")
+    .replace(new RegExp(`${ext}$`), "");
+
+  let index = 1;
+  let newName = `${baseName}-${index}${ext}`;
+  while (existingNames.has(newName)) {
+    index++;
+    newName = `${baseName}-${index}${ext}`;
+  }
+  return newName;
+};
+
 const FilePool: React.FC<FilePoolProps> = ({
   files,
   onFilesLoaded,
@@ -37,135 +62,103 @@ const FilePool: React.FC<FilePoolProps> = ({
   onFileClick,
   onClearAll,
 }) => {
-  const screens = useBreakpoint();
+  // 用 ref 收集本次批量上传的文件
+  const batchFiles = useRef<File[]>([]);
+  // 用 ref 保存最新 files 列表，避免闭包过时
+  const filesRef = useRef(files);
+  filesRef.current = files;
 
-  // 清空全部文件函数
+  /** 防抖处理批量上传（200ms） */
+  const processBatch = useRef(
+    debounce(async () => {
+      if (batchFiles.current.length === 0) return;
+
+      const toParse = [...batchFiles.current];
+      batchFiles.current = [];
+
+      const currentFiles = filesRef.current;
+      const remainingSlots = MAX_FILES - currentFiles.length;
+      if (remainingSlots <= 0) {
+        message.warning("已达到文件数量上限（最多6个），无法继续添加");
+        return;
+      }
+
+      const filesToProcess = toParse.slice(0, remainingSlots);
+      const skippedCount = toParse.length - filesToProcess.length;
+
+      const existingNames = new Set(currentFiles.map((f) => f.name));
+      const parsedFiles: ExcelFileData[] = [];
+      let successCount = 0;
+
+      for (const rawFile of filesToProcess) {
+        if (!rawFile.name.match(/\.(xlsx|xls)$/i)) {
+          message.warning(`${rawFile.name} 不是 Excel 文件，已跳过`);
+          continue;
+        }
+
+        try {
+          const parsed = await parseExcelWithXLSX(rawFile);
+          parsed.name = generateUniqueName(parsed.name, existingNames);
+          existingNames.add(parsed.name);
+          parsedFiles.push(parsed);
+          successCount++;
+        } catch {
+          message.error(`解析失败：${rawFile.name}`);
+        }
+      }
+
+      if (successCount > 0) {
+        onFilesLoaded(parsedFiles);
+        if (skippedCount > 0) {
+          message.warning(
+            `已达到上限，跳过了 ${skippedCount} 个文件（最多${MAX_FILES}个文件）`
+          );
+        }
+      }
+    }, 200)
+  ).current;
+
+  // 组件卸载时取消 pending 的防抖调用
+  useEffect(() => () => processBatch.cancel(), [processBatch]);
+
   const handleClearAll = () => {
-    // 不要逐个调用 onRemoveFile，而是让父组件一次性清空所有文件
     if (onClearAll) {
       onClearAll();
       message.success("已清空所有文件");
     }
   };
 
-  // 用 ref 收集本次批量上传的文件（防抖）
-  const batchFiles = useRef<File[]>([]);
-  const timer = useRef<NodeJS.Timeout | null>(null);
-
-  // 生成不重复的显示名称：销售数据.xlsx → 销售数据-1.xlsx → 销售数据-2.xlsx
-  const generateUniqueName = (originalName: string): string => {
-    const existingNames = new Set(files.map((f) => f.name));
-    if (!existingNames.has(originalName)) return originalName;
-
-    const ext = originalName.includes(".")
-      ? originalName.slice(originalName.lastIndexOf("."))
-      : "";
-    const baseName = originalName
-      .replace(/\s*-\d+$/, "")
-      .replace(new RegExp(`${ext}$`), "");
-
-    let index = 1;
-    let newName = `${baseName}-${index}${ext}`;
-    while (existingNames.has(newName)) {
-      index++;
-      newName = `${baseName}-${index}${ext}`;
-    }
-    return newName;
-  };
-
-  const uploadProps = {
+  const uploadProps: UploadProps = {
     multiple: true,
     accept: ".xlsx,.xls",
     showUploadList: false,
-    customRequest: ({ onSuccess }: any) => setTimeout(() => onSuccess("ok"), 0),
-    beforeUpload: (file: File) => {
-      // 检查文件数量限制
-      if (files.length >= 6) {
+    customRequest: (option) => {
+      option.onSuccess?.("ok");
+    },
+    beforeUpload: () => {
+      if (files.length >= MAX_FILES) {
         message.warning("最多只能上传6个文件，请先删除部分文件后再上传");
         return false;
       }
       return true;
     },
-    onChange: async (info: any) => {
+    onChange: (info) => {
       const { file } = info;
       if (file.status !== "done") return;
 
-      const rawFile = file.originFileObj || file;
+      const rawFile = file.originFileObj || (file as unknown as File);
 
       // 防御性判断（防止拖入文件夹、快捷方式等）
       if (!rawFile || !rawFile.name || typeof rawFile.name !== "string") {
         return;
       }
 
-      if (rawFile) batchFiles.current.push(rawFile);
-
-      // 防抖 200ms 批量处理
-      if (timer.current) clearTimeout(timer.current);
-      timer.current = setTimeout(async () => {
-        if (batchFiles.current.length === 0) return;
-
-        const toParse = [...batchFiles.current];
-        batchFiles.current = [];
-
-        // 检查添加后是否会超过限制
-        const remainingSlots = 6 - files.length;
-        if (remainingSlots <= 0) {
-          message.warning("已达到文件数量上限（最多6个），无法继续添加");
-          return;
-        }
-
-        // 只处理剩余可添加的文件数量
-        const filesToProcess = toParse.slice(0, remainingSlots);
-        const skippedCount = toParse.length - filesToProcess.length;
-
-        const parsedFiles: ExcelFileData[] = [];
-        let successCount = 0;
-
-        for (const rawFile of filesToProcess) {
-          if (!rawFile.name.match(/\.(xlsx|xls)$/i)) {
-            message.warning(`${rawFile.name} 不是 Excel 文件，已跳过`);
-            continue;
-          }
-
-          try {
-            const parsed = await parseExcelWithXLSX(rawFile);
-            // 关键：自动重命名显示名
-            parsed.name = generateUniqueName(parsed.name);
-            parsedFiles.push(parsed);
-            successCount++;
-          } catch (err: any) {
-            message.error(`解析失败：${rawFile.name}`);
-          }
-        }
-
-        if (successCount > 0) {
-          onFilesLoaded(parsedFiles);
-          if (skippedCount > 0) {
-            message.warning(`已达到上限，跳过了 ${skippedCount} 个文件（最多6个文件）`);
-          }
-        }
-      }, 200);
+      batchFiles.current.push(rawFile);
+      processBatch();
     },
-
-    onDrop: (e: React.DragEvent) => {
+    onDrop: (e) => {
       e.preventDefault();
-      // 移除手动调用onChange的代码，因为Ant Design的Upload组件会自动触发onChange事件
-      // 避免文件被处理两次
-      // const dropped = Array.from(e.dataTransfer.files) as File[];
-      // dropped.forEach((f) => {
-      //   if (f.name.match(/\.(xlsx|xls)$/i)) {
-      //     batchFiles.current.push(f);
-      //   }
-      // });
-      // // 手动触发一次处理
-      // uploadProps.onChange({ file: { status: "done" }, fileList: [] });
     },
-  };
-
-  const getColumns = () => {
-    if (screens.xxl || screens.xl) return 3;
-    if (screens.lg || screens.md) return 2;
-    return 1;
   };
 
   return (
@@ -181,30 +174,30 @@ const FilePool: React.FC<FilePoolProps> = ({
       <Upload.Dragger
         {...uploadProps}
         style={{ marginBottom: 16, padding: 32 }}
-        disabled={files.length >= 6}
+        disabled={files.length >= MAX_FILES}
       >
         <Space orientation="vertical" size="middle" align="center">
-          <UploadOutlined 
-            style={{ 
-              fontSize: 48, 
-              color: files.length >= 6 ? "#d9d9d9" : "#1890ff" 
-            }} 
+          <UploadOutlined
+            style={{
+              fontSize: 48,
+              color: files.length >= MAX_FILES ? "#d9d9d9" : "#1890ff",
+            }}
           />
           <div>
-            <Text 
-              strong 
-              style={{ 
+            <Text
+              strong
+              style={{
                 fontSize: 18,
-                color: files.length >= 6 ? "#00000040" : undefined
+                color: files.length >= MAX_FILES ? "#00000040" : undefined,
               }}
             >
-              {files.length >= 6 ? "已达到文件数量上限" : "点击或拖拽文件到此处"}
+              {files.length >= MAX_FILES ? "已达到文件数量上限" : "点击或拖拽文件到此处"}
             </Text>
             <br />
             <Text type="secondary">
-              {files.length >= 6 
-                ? "最多支持6个文件，请删除后再上传" 
-                : `支持重复上传，同名文件自动重命名（${files.length}/6）`}
+              {files.length >= MAX_FILES
+                ? "最多支持6个文件，请删除后再上传"
+                : `支持重复上传，同名文件自动重命名（${files.length}/${MAX_FILES}）`}
             </Text>
           </div>
         </Space>
@@ -237,12 +230,7 @@ const FilePool: React.FC<FilePoolProps> = ({
             </Text>
           </div>
         ) : (
-          <div
-            style={{
-              width: "100%",
-              padding: "12px 0",
-            }}
-          >
+          <div style={{ width: "100%", padding: "12px 0" }}>
             {files.map((file) => (
               <Card
                 key={file.id}
@@ -269,6 +257,7 @@ const FilePool: React.FC<FilePoolProps> = ({
                 }}
                 actions={[
                   <Button
+                    key="delete"
                     type="text"
                     danger
                     size="small"
@@ -289,16 +278,15 @@ const FilePool: React.FC<FilePoolProps> = ({
                       style={{
                         width: 48,
                         height: 48,
-                        background: "linear-gradient(135deg, #52c41a, #389e0d)",
+                        background:
+                          "linear-gradient(135deg, #52c41a, #389e0d)",
                         borderRadius: 12,
                         display: "flex",
                         alignItems: "center",
                         justifyContent: "center",
                       }}
                     >
-                      <FileExcelOutlined
-                        style={{ fontSize: 28, color: "white" }}
-                      />
+                      <FileExcelOutlined style={{ fontSize: 28, color: "white" }} />
                     </div>
                   }
                   title={

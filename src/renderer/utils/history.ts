@@ -52,11 +52,13 @@ export const loadHistory = async (): Promise<HistoryItem[]> => {
   return [];
 };
 
-export const addHistory = async (item: Omit<HistoryItem, "time">) => {
+export const addHistory = async (
+  item: Omit<HistoryItem, "time"> & { sheetName?: string }
+) => {
   const history = await loadHistory();
   history.unshift({
     ...item,
-    // 确保sheetName不为undefined
+    // 确保 sheetName 不为 undefined
     sheetName: item.sheetName || "未命名",
     time: new Date()
       .toLocaleString("zh-CN", {

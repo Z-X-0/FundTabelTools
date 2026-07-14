@@ -7,8 +7,8 @@ import {
   Typography,
   Divider,
   Tag,
-  Space,
   Flex,
+  type TabsProps,
 } from "antd";
 import FilePool from "./components/FilePool";
 import RuleBuilder from "./components/RuleBuilder";
@@ -19,6 +19,7 @@ import ResultPanel from "./components/ResultPanel";
 import HistoryPanel from "./components/HistoryPanel";
 import { addHistory } from "./utils/history";
 import { HistoryProvider } from "./contexts/HistoryContext";
+import ErrorBoundary from "./components/ErrorBoundary";
 
 const { Header, Content, Sider } = Layout;
 const { Title, Text } = Typography;
@@ -28,7 +29,7 @@ interface CalcTab {
   label: string;
   fileId: string;
   result: number;
-  sheetName: string;
+  sheetName: string | undefined;
 }
 
 const App: React.FC = () => {
@@ -38,7 +39,7 @@ const App: React.FC = () => {
   const [historyCollapsed, setHistoryCollapsed] = useState(false);
 
   const {
-    token: { colorBgContainer, colorPrimary },
+    token: { colorBgContainer },
   } = theme.useToken();
 
   const handleFilesLoaded = (newFiles: ExcelFileData[]) => {
@@ -66,7 +67,7 @@ const App: React.FC = () => {
     setActiveKey("");
   };
 
-  const openFileTab = (file: ExcelFileData, sheetName?: string) => {
+  const openFileTab = (file: ExcelFileData) => {
     const existing = activeTabs.find((t) => t.fileId === file.id);
     if (existing) {
       setActiveKey(existing.key);
@@ -87,7 +88,7 @@ const App: React.FC = () => {
 
   const onTabChange = (key: string) => setActiveKey(key);
 
-  const onTabEdit = (targetKey: any, action: "add" | "remove") => {
+  const onTabEdit: TabsProps["onEdit"] = (targetKey, action) => {
     if (action === "remove") {
       let newActiveKey = activeKey;
       const newTabs = activeTabs.filter((t) => t.key !== targetKey);
@@ -102,13 +103,18 @@ const App: React.FC = () => {
   const updateTabResult = (
     fileId: string,
     result: number,
-    sheetName: string
+    sheetName: string | undefined
   ) => {
+    // 比较前后结果，避免重复计算时写入重复历史
+    const prevTab = activeTabs.find((t) => t.fileId === fileId);
+    const prevResult = prevTab?.result;
+
     setActiveTabs((tabs) =>
       tabs.map((t) => (t.fileId === fileId ? { ...t, result, sheetName } : t))
     );
 
-    if (result !== 0) {
+    // 结果变化时才记录历史（0 也是合法财务结果）
+    if (result !== prevResult) {
       const file = files.get(fileId);
       if (file) {
         addHistory({
@@ -313,6 +319,8 @@ const App: React.FC = () => {
 const root = createRoot(document.body);
 root.render(
   <HistoryProvider>
-    <App />
+    <ErrorBoundary>
+      <App />
+    </ErrorBoundary>
   </HistoryProvider>
 );

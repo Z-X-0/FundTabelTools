@@ -1,15 +1,14 @@
 // src/renderer/components/ExcelTree.tsx —— 只显示工作表（需求1优化）
 import React from "react";
-import { TreeSelect } from "antd";
+import { TreeSelect, Typography } from "antd";
 import type { ExcelFileData } from "../utils/xlsxParser";
-import { Typography } from "antd";
 
 const { Text } = Typography;
 
 interface ExcelTreeProps {
   filesData: Map<string, ExcelFileData>;
-  value?: any;
-  onChange?: (value: any) => void;
+  value?: string;
+  onChange?: (value: string) => void;
   placeholder?: string;
   usedSheets?: Set<string>; // 新增：传入已使用的 sheet 标识（fileId|sheetName）
 }

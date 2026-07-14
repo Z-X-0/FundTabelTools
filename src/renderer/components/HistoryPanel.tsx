@@ -1,5 +1,5 @@
 // src/renderer/components/HistoryPanel.tsx —— 侧边抽屉版
-import React, { useState, useEffect } from "react";
+import React from "react";
 import {
   Card,
   Timeline,
@@ -7,7 +7,6 @@ import {
   Empty,
   Popconfirm,
   Typography,
-  Space,
   Flex,
   Tooltip,
 } from "antd";
